@@ -44,6 +44,11 @@ LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 # BlueZ stop() should return promptly. Hanging here is the wedge we refuse.
 _SCANNER_STOP_TIMEOUT = 10
 
+# A restarted bluetoothd or a lost adapter leaves the scanner looking healthy
+# while nothing arrives. Any BLE advertiser counts, so silence this long means
+# the scan is dead, not that the sensors are.
+_SILENT_SCAN_EXIT = 300
+
 # Rejected up front: a zero tick spins the event loop, zero retries reports
 # failures without ever connecting, an empty name prefix matches every
 # advertiser, and a misspelled mode would silently scan actively.
@@ -343,8 +348,10 @@ class SensorPushExporter:
         self.scanner = None
         self._stop_event = asyncio.Event()
         self._logged_empty = False
+        self._last_advertisement = 0.0
 
     def _process_advertisement(self, device, adv_data):
+        self._last_advertisement = time.monotonic()
         name = adv_data.local_name or device.name
         service_uuids = adv_data.service_uuids
         if not is_sensorpush(name, service_uuids):
@@ -549,7 +556,11 @@ class SensorPushExporter:
 
     async def _start_scanner(self):
         self.scanner = self._build_scanner()
+        self._last_advertisement = time.monotonic()
         await self.scanner.start()
+
+    def _scan_is_silent(self, now) -> bool:
+        return self.scanner is not None and now - self._last_advertisement > _SILENT_SCAN_EXIT
 
     async def _stop_scanner(self):
         scanner = self.scanner
@@ -602,6 +613,10 @@ class SensorPushExporter:
             # Pruning then would drop the device and reconnect on rediscovery.
             if not await self.battery_cycle():
                 self._prune_stale(time.time())
+                if self._scan_is_silent(time.monotonic()):
+                    logger.error("No BLE advertisements for %ds; exiting", _SILENT_SCAN_EXIT)
+                    await self._stop_scanner()
+                    sys.exit(1)
 
             if not self.devices:
                 if not self._logged_empty:

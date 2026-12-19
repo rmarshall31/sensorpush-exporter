@@ -78,5 +78,26 @@ class CachedManufacturerDataTest(unittest.TestCase):
         self.assertEqual(self._sample("sensorpush_advertisements_received_total"), 3)
 
 
+class SilentScanTest(unittest.TestCase):
+    def setUp(self):
+        self.exporter = exporter.SensorPushExporter()
+        self.exporter.scanner = object()
+
+    def test_any_advertiser_keeps_scan_alive(self):
+        phone = SimpleNamespace(address="AA:BB:CC:DD:EE:FF", name="Phone")
+        adv = SimpleNamespace(local_name=None, service_uuids=[], manufacturer_data={}, rssi=-80)
+        with mock.patch.object(exporter.time, "monotonic", return_value=5000.0):
+            self.exporter._process_advertisement(phone, adv)
+
+        limit = 5000.0 + exporter._SILENT_SCAN_EXIT
+        self.assertFalse(self.exporter._scan_is_silent(limit))
+        self.assertTrue(self.exporter._scan_is_silent(limit + 1))
+
+    def test_paused_scanner_is_not_silent(self):
+        # battery_cycle stops the scanner for a GATT read; that silence is ours.
+        self.exporter.scanner = None
+        self.assertFalse(self.exporter._scan_is_silent(1e9))
+
+
 if __name__ == "__main__":
     unittest.main()

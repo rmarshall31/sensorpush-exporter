@@ -184,6 +184,15 @@ scrape_configs:
 - Confirm it's visible to the host: `bluetoothctl scan on` (look for `SensorPush ...`).
 - Check the Bluetooth service: `systemctl status bluetooth`.
 
+**Container restarts every few minutes:**
+
+- The exporter exits non-zero after 300 s without an advertisement from any BLE
+  device, nearby phones and beacons included, and relies on the restart policy
+  to bring it back. That recovers from a restarted `bluetoothd` (a `bluez`
+  upgrade does it) or an unplugged adapter, which otherwise leave the scan
+  silently dead. A restart loop means the adapter hears nothing at all: check
+  `bluetoothctl scan on` on the host.
+
 **Bluetooth adapter not accessible:**
 
 - Ensure `/var/run/dbus` is mounted (see `docker-compose.yml`).
