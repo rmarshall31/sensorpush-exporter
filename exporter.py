@@ -48,6 +48,7 @@ _SCANNER_STOP_TIMEOUT = 10
 # while nothing arrives. Any BLE advertiser counts, so silence this long means
 # the scan is dead, not that the sensors are.
 _SILENT_SCAN_EXIT = 300
+_BLUETOOTHD_RESTART_TIMEOUT = 10
 
 # Rejected up front: a zero tick spins the event loop, zero retries reports
 # failures without ever connecting, an empty name prefix matches every
@@ -340,6 +341,30 @@ def _remove_device(address: str):
             pass
 
 
+async def _restart_bluetoothd():
+    """Ask the host's systemd, over the mounted system bus, to restart bluetoothd."""
+    # Imported lazily: bleak only pulls in dbus-fast on Linux.
+    from dbus_fast import BusType, Message, MessageType
+    from dbus_fast.aio import MessageBus
+
+    bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+    try:
+        reply = await bus.call(
+            Message(
+                destination="org.freedesktop.systemd1",
+                path="/org/freedesktop/systemd1",
+                interface="org.freedesktop.systemd1.Manager",
+                member="RestartUnit",
+                signature="ss",
+                body=["bluetooth.service", "replace"],
+            )
+        )
+    finally:
+        bus.disconnect()
+    if reply.message_type is MessageType.ERROR:
+        raise RuntimeError(f"{reply.error_name}: {reply.body}")
+
+
 class SensorPushExporter:
     """Continuous BLE advertisement scanner + occasional battery reader."""
 
@@ -349,9 +374,11 @@ class SensorPushExporter:
         self._stop_event = asyncio.Event()
         self._logged_empty = False
         self._last_advertisement = 0.0
+        self._heard_any = False
 
     def _process_advertisement(self, device, adv_data):
         self._last_advertisement = time.monotonic()
+        self._heard_any = True
         name = adv_data.local_name or device.name
         service_uuids = adv_data.service_uuids
         if not is_sensorpush(name, service_uuids):
@@ -562,6 +589,21 @@ class SensorPushExporter:
     def _scan_is_silent(self, now) -> bool:
         return self.scanner is not None and now - self._last_advertisement > _SILENT_SCAN_EXIT
 
+    async def _exit_silent(self):
+        logger.error("No BLE advertisements for %ds; exiting", _SILENT_SCAN_EXIT)
+        # A process that never heard anything is already the fresh start that
+        # cures a stale scan, so the fault is on the host. Restarting
+        # bluetoothd also power-cycles the adapter, but it drops every other
+        # Bluetooth connection there, so it is not the first resort.
+        if not self._heard_any:
+            logger.error("Nothing heard since startup; restarting the host's bluetoothd")
+            try:
+                await asyncio.wait_for(_restart_bluetoothd(), _BLUETOOTHD_RESTART_TIMEOUT)
+            except Exception as exc:
+                logger.error("Could not restart bluetoothd: %r", exc)
+        await self._stop_scanner()
+        sys.exit(1)
+
     async def _stop_scanner(self):
         scanner = self.scanner
         if scanner is None:
@@ -614,9 +656,7 @@ class SensorPushExporter:
             if not await self.battery_cycle():
                 self._prune_stale(time.time())
                 if self._scan_is_silent(time.monotonic()):
-                    logger.error("No BLE advertisements for %ds; exiting", _SILENT_SCAN_EXIT)
-                    await self._stop_scanner()
-                    sys.exit(1)
+                    await self._exit_silent()
 
             if not self.devices:
                 if not self._logged_empty:

@@ -1,3 +1,4 @@
+import asyncio
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -97,6 +98,30 @@ class SilentScanTest(unittest.TestCase):
         # battery_cycle stops the scanner for a GATT read; that silence is ours.
         self.exporter.scanner = None
         self.assertFalse(self.exporter._scan_is_silent(1e9))
+
+    def _exit_silent(self, restart):
+        self.exporter.scanner = SimpleNamespace(stop=mock.AsyncMock())
+        with (
+            mock.patch.object(exporter, "_restart_bluetoothd", restart),
+            self.assertLogs(exporter.logger, "ERROR"),
+            self.assertRaises(SystemExit) as caught,
+        ):
+            asyncio.run(self.exporter._exit_silent())
+        self.assertEqual(caught.exception.code, 1)
+
+    def test_scan_that_went_silent_leaves_bluetoothd_alone(self):
+        self.exporter._heard_any = True
+        restart = mock.AsyncMock()
+        self._exit_silent(restart)
+        restart.assert_not_awaited()
+
+    def test_silence_since_startup_restarts_bluetoothd(self):
+        restart = mock.AsyncMock()
+        self._exit_silent(restart)
+        restart.assert_awaited_once()
+
+    def test_failed_bluetoothd_restart_still_exits(self):
+        self._exit_silent(mock.AsyncMock(side_effect=OSError("no system bus")))
 
 
 if __name__ == "__main__":

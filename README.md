@@ -190,8 +190,12 @@ scrape_configs:
   device, nearby phones and beacons included, and relies on the restart policy
   to bring it back. That recovers from a restarted `bluetoothd` (a `bluez`
   upgrade does it) or an unplugged adapter, which otherwise leave the scan
-  silently dead. A restart loop means the adapter hears nothing at all: check
-  `bluetoothctl scan on` on the host.
+  silently dead.
+- If a fresh start also hears nothing for 300 s, the exporter restarts the
+  host's `bluetooth.service` through systemd's D-Bus API before it exits. That
+  briefly drops the host's other Bluetooth connections.
+- A restart loop that outlasts that means the adapter hears nothing at all:
+  check `bluetoothctl scan on` on the host.
 
 **Bluetooth adapter not accessible:**
 
